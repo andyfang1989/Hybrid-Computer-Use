@@ -289,3 +289,22 @@ def test_openai_pins_each_task_to_one_resource(tmp_path):
     assert gateway.resource_for_task("task-2") == "b.example"
     assert gateway.resource_for_task("task-1") == "a.example"
     assert gateway.resource_for_task("task-3") == "a.example"
+
+
+def get(base, path):
+    try:
+        with urllib.request.urlopen(base + path, timeout=10) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        error.read()
+        return error.code, None
+
+
+def test_openai_serves_repeated_model_lists_from_memory(openai_gateway):
+    gateway, base, pools = openai_gateway
+    first = get(base, "/t/task-a/v1/models")
+    second = get(base, "/t/task-b/v1/models")
+    assert first == second and first[0] == 200
+    assert sum(len(upstream.calls) for upstream in pools.values()) == 1
+    rows = log_rows(gateway.token_log.path)
+    assert [row.get("cache_hit") for row in rows] == [None, True]
