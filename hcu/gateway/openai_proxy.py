@@ -65,6 +65,7 @@ from hcu.gateway.common import (
     MAX_CONSECUTIVE_GENERATION_FAILURES,
     RATE_LIMIT_MAX_WAIT_SEC,
     forward_with_rate_limit_retry,
+    invalid_task_id,
     TokenLog,
     new_stats,
     read_log_rows,
@@ -447,6 +448,10 @@ def make_handler(gateway: OpenAIGateway) -> type[BaseHTTPRequestHandler]:
 
         def proxy(self, method: str) -> None:
             task, local_path = split_task_path(self.path)
+            problem = invalid_task_id(task)
+            if problem:
+                send_json(self, 400, {"error": {"message": f"token_proxy: {problem}"}})
+                return
             parsed = urllib.parse.urlparse(local_path)
             kind = UPSTREAM_KINDS[gateway.upstream_kind]
             query = "&".join(part for part in (parsed.query, kind["query"]) if part)

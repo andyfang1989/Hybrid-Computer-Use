@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from hcu.gateway import anthropic_proxy, gemini_proxy, openai_proxy
-from hcu.gateway.common import TokenLog, split_task_path
+from hcu.gateway.common import TokenLog, invalid_task_id, split_task_path
 
 
 class FakeResponse:
@@ -89,6 +89,25 @@ def test_split_task_path():
     assert split_task_path("/t/a%2Db/v1/responses") == ("a-b", "/v1/responses")
     assert split_task_path("/t/only") == ("only", "/")
     assert split_task_path("/v1/responses") == (None, "/v1/responses")
+
+
+def test_invalid_task_id():
+    assert invalid_task_id(None) is None
+    assert invalid_task_id("task-3f2a9c1e") is None
+    assert invalid_task_id("run.7_b") is None
+    assert invalid_task_id("x" * 500) == "task ID is longer than 128 characters"
+    assert invalid_task_id("task 1") is not None
+    assert invalid_task_id("task\nforged") is not None
+    assert invalid_task_id(".hidden") is not None
+
+
+def test_openai_rejects_malformed_task_ids(openai_gateway):
+    gateway, base, pools = openai_gateway
+    assert post(base, "/t/task%0Aforged/v1/responses", {"model": "m"}) == 400
+    assert post(base, "/t/" + "a" * 300 + "/v1/responses", {"model": "m"}) == 400
+    assert pools == {}
+    assert post(base, "/t/task-ok/v1/responses", {"model": "m"}) == 200
+    assert [row["task"] for row in log_rows(gateway.token_log.path)] == ["task-ok"]
 
 
 def test_openai_budget_caps_task_agents(openai_gateway):
