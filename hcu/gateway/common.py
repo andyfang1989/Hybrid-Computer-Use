@@ -45,6 +45,28 @@ def split_task_path(path: str) -> tuple[str | None, str]:
     return task, "/" + tail
 
 
+# Task IDs key the token log, the affinity table and the request budget, and
+# they are printed in the gateway log. They arrive percent-encoded in the
+# URL, so bound them before they reach any of those.
+MAX_TASK_ID_LENGTH = 128
+TASK_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def invalid_task_id(task: str | None) -> str | None:
+    """Why a routed task ID cannot be used, or None when it can.
+
+    An ID has 1 to 128 characters: letters, digits, ``.``, ``_`` and ``-``,
+    starting with a letter or digit. Paths without ``/t/`` carry no ID.
+    """
+    if not task:
+        return None
+    if len(task) >= MAX_TASK_ID_LENGTH:
+        return f"task ID is longer than {MAX_TASK_ID_LENGTH} characters"
+    if not TASK_ID_PATTERN.fullmatch(task):
+        return "task ID may contain only letters, digits, '.', '_' and '-'"
+    return None
+
+
 def is_budgeted_task(task: str | None) -> bool:
     return isinstance(task, str) and task.startswith(TASK_AFFINITY_PREFIX)
 
