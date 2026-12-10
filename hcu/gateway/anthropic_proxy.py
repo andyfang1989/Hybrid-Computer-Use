@@ -24,6 +24,7 @@ from hcu.gateway.common import (
     add_passthrough_arguments,
     check_passthrough_arguments,
     make_passthrough_handler,
+    SSE_HEADERS,
     response_payloads,
     serve_passthrough,
 )
@@ -58,16 +59,7 @@ def parse_sse_usage(raw: bytes) -> tuple[dict | None, str | None]:
     """Return the maximum streamed usage per field and the message ID."""
     totals = None
     response_id = None
-    for line in raw.splitlines():
-        if not line.startswith(b"data:"):
-            continue
-        chunk = line[5:].strip()
-        if not chunk or chunk == b"[DONE]":
-            continue
-        try:
-            event = json.loads(chunk)
-        except json.JSONDecodeError:
-            continue
+    for event in response_payloads(raw, SSE_HEADERS):
         message = event.get("message")
         if isinstance(message, dict):
             response_id = str(message.get("id") or response_id or "") or None

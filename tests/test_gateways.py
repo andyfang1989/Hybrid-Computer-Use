@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from hcu.gateway import anthropic_proxy, gemini_proxy, openai_proxy
-from hcu.gateway.common import TokenLog, split_task_path
+from hcu.gateway.common import SSE_HEADERS, TokenLog, response_payloads, split_task_path
 
 
 class FakeResponse:
@@ -183,8 +183,8 @@ def test_anthropic_budget_counts_delivered_responses(tmp_path):
 def test_anthropic_sse_usage_takes_the_maximum_per_field():
     raw = (
         b'data: {"type":"message_start","message":{"id":"m1",'
-        b'"usage":{"input_tokens":20,"cache_read_input_tokens":4,"output_tokens":1}}}\n'
-        b'data: {"type":"message_delta","usage":{"output_tokens":9}}\n'
+        b'"usage":{"input_tokens":20,"cache_read_input_tokens":4,"output_tokens":1}}}\n\n'
+        b'data: {"type":"message_delta","usage":{"output_tokens":9}}\n\n'
     )
     usage, response_id = anthropic_proxy.parse_sse_usage(raw)
     assert response_id == "m1"
@@ -289,3 +289,20 @@ def test_openai_pins_each_task_to_one_resource(tmp_path):
     assert gateway.resource_for_task("task-2") == "b.example"
     assert gateway.resource_for_task("task-1") == "a.example"
     assert gateway.resource_for_task("task-3") == "a.example"
+
+
+def test_response_payloads_skip_damaged_records():
+    stream = (b'data: {"type": "a"}\n\n'
+              b'data: {"type": "b", "trunc\n\n'
+              b'data: {"type": "c"}\n\n'
+              b'data: [DONE]\n\n')
+    assert [event["type"] for event in response_payloads(stream, SSE_HEADERS)] == ["a", "c"]
+    assert response_payloads(b'{"id": "resp", "usa', {"content-type": "application/json"}) == []
+
+
+def test_openai_sse_usage_takes_the_last_response_with_usage():
+    stream = (b'data: {"type": "response.created", "response": {"id": "r"}}\n\n'
+              b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n'
+              b'data: {"type": "response.completed", "response": {"id": "r", '
+              b'"usage": {"input_tokens": 7, "output_tokens": 1}}}\n\n')
+    assert openai_proxy.parse_sse_for_usage(stream)["usage"]["input_tokens"] == 7

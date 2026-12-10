@@ -69,6 +69,7 @@ from hcu.gateway.common import (
     new_stats,
     read_log_rows,
     relay_response,
+    SSE_HEADERS,
     response_payloads,
     send_json,
     split_task_path,
@@ -368,17 +369,8 @@ def extract_usage(payload: dict) -> dict:
 def parse_sse_for_usage(raw: bytes) -> dict | None:
     """Return the last streamed response object that carries usage."""
     found = None
-    for line in raw.split(b"\n"):
-        if not line.startswith(b"data:"):
-            continue
-        chunk = line[5:].strip()
-        if not chunk or chunk == b"[DONE]":
-            continue
-        try:
-            event = json.loads(chunk)
-        except Exception:
-            continue
-        response = event.get("response") if isinstance(event, dict) else None
+    for event in response_payloads(raw, SSE_HEADERS):
+        response = event.get("response")
         if isinstance(response, dict) and response.get("usage"):
             found = response
     return found

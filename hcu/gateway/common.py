@@ -280,10 +280,20 @@ def forward_with_rate_limit_retry(send, row: dict, token_log: "TokenLog", max_wa
         sleep(delay)
 
 
+SSE_HEADERS = {"content-type": "text/event-stream"}
+
+
 def response_payloads(body: bytes, headers, *, allow_json_array: bool = False) -> list[dict]:
-    """Decode JSON or SSE records; array streaming requires protocol opt-in."""
+    """Decode JSON or SSE records; array streaming requires protocol opt-in.
+
+    A record that is not valid JSON is skipped, so one damaged event does not
+    hide the rest of a stream.
+    """
     if "text/event-stream" not in headers.get("content-type", ""):
-        payload = json.loads(body)
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            return []
         if allow_json_array and isinstance(payload, list) and all(
             isinstance(item, dict) for item in payload
         ):
@@ -298,7 +308,10 @@ def response_payloads(body: bytes, headers, *, allow_json_array: bool = False) -
             raw = b"\n".join(data)
             data = []
             if raw != b"[DONE]":
-                payload = json.loads(raw)
+                try:
+                    payload = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
                 if isinstance(payload, dict):
                     records.append(payload)
     return records
