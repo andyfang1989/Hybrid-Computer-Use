@@ -108,6 +108,11 @@ class AzureToken:
         self._lock = threading.Lock()
         self._value: str | None = None
         self._expires_at = 0
+        # Set while one request thread runs ``az``. Threads that find the
+        # token expired meanwhile wait for that refresh instead of starting
+        # their own.
+        self._refreshing = False
+        self._refreshed = threading.Event()
 
     def refresh(self) -> str:
         completed = subprocess.run(
@@ -131,9 +136,20 @@ class AzureToken:
     def get(self) -> str:
         with self._lock:
             value, expires_at = self._value, self._expires_at
-        if value and expires_at - time.time() > 60:
-            return value
-        return self.refresh()
+            if value and expires_at - time.time() > 60:
+                return value
+            leader = not self._refreshing
+            if leader:
+                self._refreshing = True
+                self._refreshed.clear()
+        if not leader:
+            self._refreshed.wait()
+            return self._value
+        value = self.refresh()
+        with self._lock:
+            self._refreshing = False
+        self._refreshed.set()
+        return value
 
     def refresh_in_background(self) -> None:
         def loop() -> None:

@@ -1,5 +1,7 @@
 import json
+import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -289,3 +291,29 @@ def test_openai_pins_each_task_to_one_resource(tmp_path):
     assert gateway.resource_for_task("task-2") == "b.example"
     assert gateway.resource_for_task("task-1") == "a.example"
     assert gateway.resource_for_task("task-3") == "a.example"
+
+
+def test_azure_token_refreshes_once_for_concurrent_requests(monkeypatch):
+    calls = []
+    release = threading.Event()
+
+    def fake_az(*_args, **_kwargs):
+        calls.append(1)
+        release.wait(5)
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps({
+            "accessToken": "fresh", "expires_on": int(time.time()) + 3600,
+        }), stderr="")
+
+    monkeypatch.setattr(openai_proxy.subprocess, "run", fake_az)
+    token = openai_proxy.AzureToken()
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(token.get())) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.1)  # every thread finds the token expired
+    release.set()
+    for thread in threads:
+        thread.join(5)
+    assert results == ["fresh"] * 8
+    assert len(calls) == 1
+    assert token.get() == "fresh" and len(calls) == 1
