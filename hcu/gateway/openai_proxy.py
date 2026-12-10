@@ -204,6 +204,10 @@ class OpenAIGateway:
         self.budget = GenerationBudget(max_requests_per_task)
         self._pool_lock = threading.Lock()
         self._pools: dict[str, urllib3.HTTPSConnectionPool] = {}
+        # Successful model listings by upstream path. Every agent process
+        # lists the models when it starts; with many tasks starting at once,
+        # those listings alone used up the deployment's request rate.
+        self._model_lists: dict[str, tuple[int, dict, bytes]] = {}
 
     @property
     def all_upstreams(self) -> set[str]:
@@ -335,6 +339,13 @@ class OpenAIGateway:
                 self._pools[host] = pool
             return pool
 
+    def cached_model_list(self, upstream_path: str) -> tuple[int, dict, bytes] | None:
+        return self._model_lists.get(upstream_path)
+
+    def remember_model_list(self, upstream_path: str, status: int, headers, body: bytes) -> None:
+        if status == 200:
+            self._model_lists[upstream_path] = (status, dict(headers), body)
+
     def healthz(self) -> dict:
         return {
             "ok": True,
@@ -464,6 +475,15 @@ def make_handler(gateway: OpenAIGateway) -> type[BaseHTTPRequestHandler]:
                 "previous_response_id": None,
                 "model": None,
             }
+            model_list = method == "GET" and parsed.path.endswith("/models")
+            if model_list:
+                cached = gateway.cached_model_list(upstream_path)
+                if cached is not None:
+                    status, headers, cached_body = cached
+                    relay_response(self, status, headers, cached_body)
+                    row.update(http_status=status, cache_hit=True)
+                    gateway.token_log.record(row)
+                    return
             request = {}
             if body[:1] == b"{":
                 try:
@@ -553,6 +573,8 @@ def make_handler(gateway: OpenAIGateway) -> type[BaseHTTPRequestHandler]:
 
             response_body = response.data
             status = response.status
+            if model_list:
+                gateway.remember_model_list(upstream_path, status, response.headers, response_body)
             with gateway.budget.delivering(row):
                 delivered = relay_response(self, status, response.headers, response_body)
                 if not delivered:
