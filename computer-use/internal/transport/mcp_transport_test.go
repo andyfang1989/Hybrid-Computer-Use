@@ -116,7 +116,7 @@ func TestMCPFramingRecoversFromMalformedAndOversizedMessages(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
 	if len(lines) != 3 || !strings.Contains(lines[0], `"code":-32700`) ||
-		!strings.Contains(lines[1], `"code":-32600`) ||
+		!strings.Contains(lines[1], `"code":-32600`) || !strings.Contains(lines[1], "exceeds 1048576 bytes") ||
 		!strings.Contains(lines[2], `"id":1`) {
 		t.Fatalf("framing did not recover after bad messages: %q", output.String())
 	}

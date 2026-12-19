@@ -36,16 +36,15 @@ func serveMCP(stdin io.Reader, stdout io.Writer, handle mcpRequestHandler) error
 	encoder := json.NewEncoder(stdout)
 	reader := bufio.NewReaderSize(stdin, 64*1024)
 	for {
-		line, oversized, err := readMCPLine(reader)
-		if len(bytes.TrimSpace(line)) > 0 || oversized {
-			var response any
-			if oversized {
-				response = jsonRPCError(nil, -32600, fmt.Sprintf(
-					"Invalid Request: message exceeds %d bytes", contract.MaxMCPMessageBytes))
-			} else {
-				response = handleMCPLine(bytes.TrimSpace(line), handle)
+		line, err := readMessage(reader)
+		if errors.Is(err, errMessageTooLarge) {
+			if encodeErr := encoder.Encode(messageTooLargeError()); encodeErr != nil {
+				return encodeErr
 			}
-			if response != nil {
+			continue
+		}
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			if response := handleMCPLine(trimmed, handle); response != nil {
 				if encodeErr := encoder.Encode(response); encodeErr != nil {
 					return encodeErr
 				}
@@ -60,27 +59,34 @@ func serveMCP(stdin io.Reader, stdout io.Writer, handle mcpRequestHandler) error
 	}
 }
 
-// readMCPLine returns one newline-delimited message. A message longer than
-// MaxMCPMessageBytes is discarded through its newline so that one oversized
-// request cannot end the session.
-func readMCPLine(reader *bufio.Reader) ([]byte, bool, error) {
+// errMessageTooLarge reports a message longer than MaxMCPMessageBytes.
+var errMessageTooLarge = fmt.Errorf("message exceeds %d bytes", contract.MaxMCPMessageBytes)
+
+// readMessage returns one newline-delimited message, for the stdio server
+// and the daemon alike. A message longer than MaxMCPMessageBytes returns
+// errMessageTooLarge as soon as the limit is passed: the reader no longer
+// scans the rest of an oversized line, so a client that never sends a
+// newline cannot keep the server reading.
+func readMessage(reader *bufio.Reader) ([]byte, error) {
 	var line []byte
-	oversized := false
 	for {
 		chunk, err := reader.ReadSlice('\n')
-		if !oversized {
-			if len(line)+len(chunk) > contract.MaxMCPMessageBytes {
-				oversized = true
-				line = nil
-			} else {
-				line = append(line, chunk...)
-			}
+		if len(line)+len(chunk) > contract.MaxMCPMessageBytes {
+			return nil, errMessageTooLarge
 		}
+		line = append(line, chunk...)
 		if err == bufio.ErrBufferFull {
 			continue
 		}
-		return line, oversized, err
+		return line, err
 	}
+}
+
+// messageTooLargeError is the answer to an oversized message. The daemon and
+// the stdio server send the same one, so a client sees one error for one
+// limit whichever transport it uses.
+func messageTooLargeError() map[string]any {
+	return jsonRPCError(nil, -32600, "Invalid Request: "+errMessageTooLarge.Error())
 }
 
 // handleMCPLine decodes one JSON-RPC message or batch and returns the value to
