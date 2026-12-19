@@ -41,6 +41,9 @@ type DesktopState struct {
 	accessibilityEpoch uint64
 	// providerElapsed is the total time spent in provider calls.
 	providerElapsed time.Duration
+	// lastAppsListing is the latest provider app listing, reused for
+	// appsListingTTL. Input clears it together with the snapshots.
+	lastAppsListing *appsListing
 	// shared holds what concurrent daemon sessions coordinate on. It is a
 	// pointer so that probe copies of the desktop share it.
 	Shared *DesktopShared `json:"-"`

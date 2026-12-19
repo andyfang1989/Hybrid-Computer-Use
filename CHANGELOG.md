@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- AX reuses the provider's application listing for 1.5 seconds, so `apps`,
+  window_ref checks, waits and settle reads in one call no longer list every
+  application again. Input clears the listing.
 - Windows AX and GUI batches can type after mouse or keyboard actions when
   the receiving process has the provider's native architecture. The provider
   waits for the receiving thread to process earlier input. Missing

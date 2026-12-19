@@ -575,6 +575,7 @@ func guiValidationErrorText(response ProviderDesktopResult) string {
 
 func (s *Service) invalidateAccessibilitySnapshots() {
 	s.snapshots = map[string]*AppSnapshot{}
+	s.lastAppsListing = nil
 	s.accessibilityEpoch++
 	s.ExposedHiddenRefs = map[string]map[int]ElementRecord{}
 	s.FindCursorRegistry.Reset()

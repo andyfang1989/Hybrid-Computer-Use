@@ -76,12 +76,31 @@ func (s *Service) platformBackend() PlatformBackend {
 	return DefaultRuntimeBackend()
 }
 
+// appsListingTTL is how long a provider app listing is reused. Listing every
+// application is the slowest provider read, and one AX call can list apps
+// several times: the apps mode itself, window_ref checks, wait steps and
+// settle reads. Every session of a desktop shares the listing.
+var appsListingTTL = 1500 * time.Millisecond
+
+// appsListing is a successful provider app listing and when it was read.
+type appsListing struct {
+	readAt time.Time
+	result ProviderAccessibilityResult
+}
+
 func (s *Service) callProviderObserveApps(
 	request ProviderObserveAppsRequest,
 ) (*ProviderAccessibilityResult, error) {
+	if cached := s.lastAppsListing; cached != nil && time.Since(cached.readAt) < appsListingTTL {
+		result := cached.result
+		return &result, nil
+	}
 	defer s.countProviderTime(time.Now())
 	result, err := s.platformBackend().ObserveApps(request)
 	result.PrepareForService()
+	if err == nil && result.OK {
+		s.lastAppsListing = &appsListing{readAt: time.Now(), result: result}
+	}
 	return &result, err
 }
 
