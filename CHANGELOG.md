@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The CLI and `computer-use mcp --attach` reconnect when the daemon closes
+  their connection: a daemon that stopped at its idle timeout during a
+  connect, or one that was stopped or restarted, no longer fails every later
+  call of an attached MCP server.
 - Windows AX and GUI batches can type after mouse or keyboard actions when
   the receiving process has the provider's native architecture. The provider
   waits for the receiving thread to process earlier input. Missing

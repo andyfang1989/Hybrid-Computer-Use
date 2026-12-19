@@ -20,6 +20,12 @@ type daemonClient struct {
 	reader *bufio.Reader
 	nextID int
 	hello  map[string]any
+	// socket, session and autoStart are set by connectDaemon, so request can
+	// reconnect after the daemon goes away. A client from dialDaemon alone
+	// never reconnects.
+	socket    string
+	session   string
+	autoStart bool
 }
 
 // errDaemonUnavailable marks failures to reach or start the daemon.
@@ -36,7 +42,25 @@ func dialDaemon(socket string) (*daemonClient, error) {
 // connectDaemon connects to the daemon for this desktop, starting it when
 // no daemon answers, and says hello. session "" lets the daemon assign a
 // per-connection session.
+//
+// A daemon that reaches its idle timeout can stop after a client's dial
+// succeeded but before it accepted the connection; hello then sees the
+// connection close. connectDaemon tries once more, which starts a fresh
+// daemon when autoStart is set.
 func connectDaemon(socket, session string, autoStart bool) (*daemonClient, error) {
+	client, err := openDaemon(socket, session, autoStart)
+	if errors.Is(err, errDaemonUnavailable) && autoStart {
+		client, err = openDaemon(socket, session, autoStart)
+	}
+	if err != nil {
+		return nil, err
+	}
+	client.socket, client.session, client.autoStart = socket, session, autoStart
+	return client, nil
+}
+
+// openDaemon makes one connection attempt for connectDaemon.
+func openDaemon(socket, session string, autoStart bool) (*daemonClient, error) {
 	client, err := dialDaemon(socket)
 	if err != nil && autoStart {
 		client, err = startDaemon(socket)
@@ -70,7 +94,29 @@ func (c *daemonClient) close() {
 
 // request sends one JSON-RPC request and decodes its result into out, which
 // may be a *json.RawMessage to keep the bytes.
+//
+// When the daemon closed the connection (it was stopped or restarted), a
+// client from connectDaemon reconnects once and sends the request again.
+// Only the connection is retried: the daemon's request_id store answers a
+// repeated call with the stored result, so a retry does not repeat input.
+// An attached MCP server therefore survives a daemon restart instead of
+// failing every later call.
 func (c *daemonClient) request(method string, params any, out any) error {
+	err := c.exchange(method, params, out)
+	if !errors.Is(err, errDaemonUnavailable) || c.socket == "" {
+		return err
+	}
+	c.close()
+	if fresh, err := connectDaemon(c.socket, c.session, c.autoStart); err == nil {
+		c.conn, c.reader, c.nextID, c.hello = fresh.conn, fresh.reader, fresh.nextID, fresh.hello
+		return c.exchange(method, params, out)
+	}
+	return err
+}
+
+// exchange writes one request and reads its response on the current
+// connection.
+func (c *daemonClient) exchange(method string, params any, out any) error {
 	c.nextID++
 	message, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": c.nextID, "method": method, "params": params,
