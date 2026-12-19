@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/microsoft/Hybrid-Computer-Use/computer-use/internal/contract"
 )
@@ -70,6 +71,57 @@ func windowScriptService(inventories ...[]AppDescriptor) (*Service, *windowScrip
 		inventories:              inventories,
 	}
 	return NewServiceWithBackend(backend), backend
+}
+
+// TestMain runs the core tests without the app-listing reuse window: their
+// fake backends script the provider's answers read by read. The tests of the
+// reuse itself turn it back on.
+func TestMain(m *testing.M) {
+	appsListingTTL = 0
+	os.Exit(m.Run())
+}
+
+func reuseAppsListings(t *testing.T) {
+	t.Helper()
+	previous := appsListingTTL
+	appsListingTTL = 1500 * time.Millisecond
+	t.Cleanup(func() { appsListingTTL = previous })
+}
+
+// Listings in quick succession cost one provider read, and every session of
+// the desktop shares it.
+func TestAppsListingIsReusedWithinItsWindow(t *testing.T) {
+	reuseAppsListings(t)
+	service, backend := windowScriptService(editorApps(
+		testWindow{testHandleReport, "Quarterly report - Editor", true},
+	))
+	other := NewSessionService(service.DesktopState)
+	for _, session := range []*Service{service, service, other} {
+		if text := ResultText(session.listApps()); !strings.Contains(text, "Quarterly report - Editor") {
+			t.Fatalf("apps: %s", text)
+		}
+	}
+	if backend.listings != 1 {
+		t.Fatalf("provider listings = %d, want 1", backend.listings)
+	}
+}
+
+// Input clears the listing with the snapshots, so the next listing shows
+// what the input changed.
+func TestInputClearsTheAppsListing(t *testing.T) {
+	reuseAppsListings(t)
+	service, backend := windowScriptService(
+		editorApps(testWindow{testHandleReport, "Quarterly report - Editor", true}),
+		editorApps(
+			testWindow{testHandleReport, "Quarterly report - Editor", false},
+			testWindow{testHandleNotes, "Save As - Editor", true},
+		),
+	)
+	service.listApps()
+	service.invalidateAccessibilitySnapshots()
+	if text := ResultText(service.listApps()); !strings.Contains(text, "Save As - Editor") || backend.listings != 2 {
+		t.Fatalf("after input: listings=%d\n%s", backend.listings, text)
+	}
 }
 
 func TestAppsListsEveryWindowWithRefTitleAppAndActive(t *testing.T) {
