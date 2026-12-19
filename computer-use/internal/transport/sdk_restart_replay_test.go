@@ -240,7 +240,8 @@ func TestPythonSDKReplayDaemonInstance(t *testing.T) {
 					t.Errorf("SDK replay: %v", result.err)
 				}
 				wantInputs, wantRetries := 1, int32(0)
-				if scenario == "read" || scenario == "unsent" {
+				// A numeric request_id is refused before the call runs.
+				if scenario == "read" || scenario == "unsent" || scenario == "invalid-id" {
 					wantInputs = 0
 				}
 				if scenario == "same" || scenario == "expired" || scenario == "evicted" || scenario == "unsent" {

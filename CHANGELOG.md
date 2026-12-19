@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The daemon refuses a `call` whose `tool`, `args`, `format`, `request_id` or
+  `since` has the wrong type, with JSON-RPC error -32602, instead of ignoring
+  the value. A call that carries a `request_id` is either replay-protected or
+  refused.
 - Windows AX and GUI batches can type after mouse or keyboard actions when
   the receiving process has the provider's native architecture. The provider
   waits for the receiving thread to process earlier input. Missing
