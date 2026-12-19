@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -254,6 +255,42 @@ func TestDaemonRequestIDSurvivesReconnect(t *testing.T) {
 	retry := callRecordOver(t, testClient(t, socket, ""), contract.PublicToolAX, click, map[string]any{"request_id": "req-1"})
 	if !original.OK || original.Replayed || !retry.Replayed || retry.RequestID != "req-1" || backend.inputCount() != 1 {
 		t.Fatalf("original=%+v retry=%+v inputs=%d", original, retry, backend.inputCount())
+	}
+}
+
+// A call option of the wrong type is refused before the call runs. A
+// numeric request_id used to be ignored, so the call ran without replay
+// protection.
+func TestDaemonRefusesMalformedCallParams(t *testing.T) {
+	_, backend, socket := startInProcessDaemon(t, time.Minute)
+	client := testClient(t, socket, "")
+	ref := firstRef(t, observeMain(t, client))
+	click := map[string]any{"mode": "act", "actions": []any{map[string]any{"type": "click", "ref": ref}}}
+	cases := []struct {
+		name   string
+		params map[string]any
+		want   string
+	}{
+		{"numeric request_id", map[string]any{"tool": "AX", "args": click, "request_id": 42}, "request_id must be a string"},
+		{"long request_id", map[string]any{"tool": "AX", "args": click, "request_id": strings.Repeat("r", 300)}, "limited to 128"},
+		{"unknown format", map[string]any{"tool": "AX", "args": click, "format": "json"}, "format must be"},
+		{"args not an object", map[string]any{"tool": "AX", "args": "mode=act"}, "args must be an object"},
+		{"tool not a string", map[string]any{"tool": 7, "args": click}, "tool must be a string"},
+		{"since not a string", map[string]any{"tool": "AX", "args": map[string]any{"mode": "observe", "window_ref": "w1"}, "since": 3}, "since must be a string"},
+	}
+	for _, tc := range cases {
+		err := client.request("call", tc.params, &map[string]any{})
+		var rpcErr *daemonRPCError
+		if !errors.As(err, &rpcErr) || rpcErr.code != -32602 || !strings.Contains(rpcErr.message, tc.want) {
+			t.Fatalf("%s: err=%v", tc.name, err)
+		}
+	}
+	if backend.inputCount() != 0 {
+		t.Fatalf("a refused call sent input: %d", backend.inputCount())
+	}
+	record := callRecordOver(t, client, contract.PublicToolAX, click, map[string]any{"request_id": "req-ok", "format": "records"})
+	if !record.OK || backend.inputCount() != 1 {
+		t.Fatalf("well-formed call: %+v inputs=%d", record, backend.inputCount())
 	}
 }
 

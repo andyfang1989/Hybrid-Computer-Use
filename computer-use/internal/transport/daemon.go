@@ -442,6 +442,9 @@ func (d *daemon) handleRequest(line []byte, sessionName *string) map[string]any 
 		}()
 		return jsonRPCResult(id, map[string]any{})
 	case "call":
+		if problem := callParamsError(params); problem != "" {
+			return jsonRPCError(id, -32602, problem)
+		}
 		if replay, present := params["replay_only"]; present {
 			only, ok := replay.(bool)
 			if !ok {
@@ -485,6 +488,42 @@ func (d *daemon) handleRequest(line []byte, sessionName *string) map[string]any 
 	default:
 		return jsonRPCError(id, -32601, "Method not found: "+method)
 	}
+}
+
+// callParamsError checks the options of a call request. A value of the
+// wrong type used to be dropped without a word: a numeric request_id ran the
+// call with no replay protection, so a client that retried it could send its
+// input twice. Every option is now either used as sent or refused.
+func callParamsError(params map[string]any) string {
+	if _, ok := params["tool"].(string); !ok {
+		return "tool must be a string"
+	}
+	if args, present := params["args"]; present {
+		if _, ok := args.(map[string]any); !ok {
+			return "args must be an object"
+		}
+	}
+	if format, present := params["format"]; present {
+		value, ok := format.(string)
+		if !ok || (value != contract.FormatRecords && value != contract.FormatText) {
+			return fmt.Sprintf("format must be %q or %q", contract.FormatRecords, contract.FormatText)
+		}
+	}
+	if raw, present := params["request_id"]; present && raw != nil {
+		requestID, ok := raw.(string)
+		if !ok {
+			return "request_id must be a string"
+		}
+		if len(requestID) >= contract.RequestIDMaxLength {
+			return fmt.Sprintf("request_id is limited to %d characters", contract.RequestIDMaxLength)
+		}
+	}
+	if since, present := params["since"]; present {
+		if _, ok := since.(string); !ok {
+			return "since must be a string"
+		}
+	}
+	return ""
 }
 
 const daemonErrorEnvironment = -32010
