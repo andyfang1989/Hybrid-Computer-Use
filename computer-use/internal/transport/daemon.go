@@ -359,15 +359,15 @@ func (d *daemon) handleConn(conn net.Conn, connID int) {
 	encoder := json.NewEncoder(conn)
 	sessionName := fmt.Sprintf("conn-%d", connID)
 	for {
-		line, oversized, err := readMCPLine(reader)
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 || oversized {
-			var response map[string]any
-			if oversized {
-				response = jsonRPCError(nil, -32600, "message too large")
-			} else {
-				response = d.handleRequest(trimmed, &sessionName)
+		line, err := readMessage(reader)
+		if errors.Is(err, errMessageTooLarge) {
+			if encoder.Encode(messageTooLargeError()) != nil {
+				return
 			}
-			if response != nil {
+			continue
+		}
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			if response := d.handleRequest(trimmed, &sessionName); response != nil {
 				if encodeErr := encoder.Encode(response); encodeErr != nil {
 					return
 				}
