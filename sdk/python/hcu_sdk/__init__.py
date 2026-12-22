@@ -148,11 +148,16 @@ class TransportClosed(Exception):
 
     Custom transports may set retry_safe only when they guarantee that
     retrying these same params cannot repeat input, including after restart.
+
+    aborted marks a drop caused by an explicit close() rather than a lost
+    connection. The retry loops do not retry an aborted call: a deliberate
+    stop must stay stopped, not reconnect and run again.
     """
 
     def __init__(self, message="connection closed", retry_safe=False):
         super().__init__(message)
         self.retry_safe = retry_safe
+        self.aborted = False
 
 
 class TransportEffectUnknown(RuntimeError):
@@ -186,6 +191,9 @@ class SocketTransport:
         self._sock = None
         self._buffer = b""
         self._next_id = 0
+        # Set by an explicit close(); cleared when a new call reconnects. While
+        # true, a drop is an abort, not a lost connection, and is not retried.
+        self._closed = False
         # AsyncDesktop runs synchronous calls in worker threads. A connection
         # owns one request/reply exchange, including its initial handshake.
         self._lock = threading.RLock()
@@ -242,7 +250,7 @@ class SocketTransport:
                 raise RuntimeError("daemon: invalid instance_id in hello")
             self.hello = hello
         except BaseException:
-            self.close()
+            self._discard()
             raise
 
     def _open(self):
@@ -261,12 +269,34 @@ class SocketTransport:
         self._sock, self._buffer = sock, b""
 
     def close(self):
-        with self._lock:
-            sock, self._sock = self._sock, None
-            self._buffer = b""
-            self.hello = None
-            if sock is not None:
-                sock.close()
+        """Close the connection, interrupting a call in flight.
+
+        close() does not wait for the transport lock. A call blocked on the
+        daemon (a long wait step, a slow act) holds that lock until its reply
+        arrives or the socket times out, and close() from another thread used
+        to wait just as long. Shutting the socket down wakes the blocked read;
+        the interrupted call fails with TransportClosed(aborted=True), which
+        the retry loops treat as a deliberate stop and do not retry. The next
+        call reconnects.
+        """
+        self._closed = True
+        self._discard()
+
+    def _discard(self):
+        """Drop the socket without marking an abort.
+
+        Internal callers use this to clean up after a lost connection. Unlike
+        close(), it leaves _closed alone, so a transient drop still retries.
+        """
+        sock, self._sock = self._sock, None
+        self._buffer = b""
+        self.hello = None
+        if sock is not None:
+            try:
+                sock.shutdown(_socket.SHUT_RDWR)
+            except OSError:
+                pass  # the daemon already closed its end
+            sock.close()
 
     def _exchange(self, method, params):
         self._next_id += 1
@@ -280,7 +310,7 @@ class SocketTransport:
                     raise TransportClosed("daemon closed the connection")
                 self._buffer += chunk
         except (OSError, TransportClosed) as error:
-            self.close()
+            self._discard()
             raise TransportClosed(str(error)) from error
         line, self._buffer = self._buffer.split(b"\n", 1)
         try:
@@ -298,7 +328,7 @@ class SocketTransport:
             elif not isinstance(response["result"], dict):
                 raise ValueError("result must be an object")
         except (ValueError, UnicodeError) as error:
-            self.close()
+            self._discard()
             # The reply cannot establish what happened. Do not classify a
             # protocol failure as a dropped connection and silently retry it.
             raise RuntimeError("daemon: invalid response: %s" % error) from error
@@ -311,9 +341,16 @@ class SocketTransport:
     def __call__(self, method, params):
         with self._lock:
             if self._sock is None:
+                # A new call starts fresh: clear any abort left by an earlier
+                # close() so this connection's drops are read on their own.
+                self._closed = False
                 try:
                     self._connect()
                 except Exception as error:
+                    if self._closed and isinstance(error, TransportClosed):
+                        # close() raced the handshake: a deliberate stop.
+                        error.aborted = True
+                        raise
                     if params.get("replay_only") and _may_emit_input(
                             params.get("tool"), params.get("args", {})):
                         raise TransportEffectUnknown(
@@ -339,6 +376,12 @@ class SocketTransport:
             try:
                 return self._exchange(method, params)
             except TransportClosed as error:
+                if self._closed:
+                    # close() from another thread interrupted this call. It is
+                    # a deliberate stop, not a lost connection: fail terminally
+                    # so the retry loop does not reconnect and run it again.
+                    error.aborted = True
+                    raise
                 request_id = params.get("request_id")
                 error.retry_safe = not mutation or bool(
                     params.get("daemon_instance") and isinstance(request_id, str) and request_id.strip())
@@ -609,6 +652,9 @@ class Desktop(_Builders):
             try:
                 return _raise_for(Record.wrap(self.transport("call", params)))
             except TransportClosed as error:
+                if error.aborted:
+                    # close() stopped this call on purpose; do not reconnect.
+                    raise
                 _check_retry(error, tool, args, params)
                 if attempt == self.retries:
                     raise
@@ -759,6 +805,9 @@ class AsyncDesktop(_Builders):
                     raw = await self._send("call", params)
                     return _raise_for(Record.wrap(raw))
                 except TransportClosed as error:
+                    if error.aborted:
+                        # close() stopped this call on purpose; do not reconnect.
+                        raise
                     previous_attempt_unknown = _may_emit_input(tool, args)
                     _check_retry(error, tool, args, params)
                     if attempt == self.retries:
