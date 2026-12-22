@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python SDK: `find` limits, scroll `pages`, wait `timeout_ms` and `type` text are
+  checked before a call is sent. A value outside the contract raises `ValueError`
+  without a daemon round trip, and no step of the act runs.
 - Windows AX and GUI batches can type after mouse or keyboard actions when
   the receiving process has the provider's native architecture. The provider
   waits for the receiving thread to process earlier input. Missing

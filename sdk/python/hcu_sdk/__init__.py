@@ -584,7 +584,39 @@ def _check_retry(error, tool, args, params):
             params.get("request_id")) from error
 
 
+# Contract bounds checked before a call leaves this process. A value the
+# core would refuse fails here with ValueError, without a daemon round trip
+# and before any part of an act can run.
+_MAX_FIND_LIMIT = 50
+_MAX_SCROLL_PAGES = 100
+_MAX_WAIT_MS = 60000
+
+
+def _check_args(tool, args):
+    """Raise ValueError for an AX argument outside the contract's bounds."""
+    if tool != "AX":
+        return
+    limit = args.get("limit")
+    if limit is not None and not 0 < limit < _MAX_FIND_LIMIT:
+        raise ValueError("limit must be between 1 and %d" % _MAX_FIND_LIMIT)
+    for index, action in enumerate(args.get("actions", [])):
+        where = "actions[%d]" % index
+        kind = action.get("type")
+        if kind == "type":
+            text = action.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(where + ": type needs text")
+        elif kind == "scroll" and "pages" in action:
+            pages = action["pages"]
+            if not isinstance(pages, int) or not 0 < pages <= _MAX_SCROLL_PAGES:
+                raise ValueError(where + ": pages must be a whole number from 1 to %d" % _MAX_SCROLL_PAGES)
+        elif kind == "wait" and "timeout_ms" in action:
+            if not 0 < action["timeout_ms"] <= _MAX_WAIT_MS:
+                raise ValueError(where + ": timeout_ms must be between 1 and %d" % _MAX_WAIT_MS)
+
+
 def _call_params(tool, args, request_id, since):
+    _check_args(tool, args)
     params = {"tool": tool, "args": args, "format": "records"}
     if request_id is None and _wants_request_id(tool, args):
         request_id = uuid.uuid4().hex

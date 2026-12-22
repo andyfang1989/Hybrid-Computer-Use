@@ -18,6 +18,7 @@ from hcu_sdk import ptc  # noqa: E402
 from test_ptc import PTCAdapterTests, PTCMessagesTests  # noqa: E402,F401
 from test_async_cancellation import AsyncCancellationTests, EventLoopTests  # noqa: E402,F401
 from test_code import CodeTests  # noqa: E402,F401
+from test_arguments import ArgumentTests  # noqa: E402,F401
 
 
 def recording_transport(calls):
@@ -238,7 +239,8 @@ class SDKAgainstDaemon(unittest.TestCase):
             self.desktop.find("w1", unsupported_filter="value")
         self.assertIn("unsupported_filter", str(caught.exception))
         self.assertFalse(caught.exception.input_emitted)
-        with self.assertRaises(hcu.InvalidArgument):
+        # The SDK now refuses an out-of-range limit before sending it.
+        with self.assertRaises(ValueError):
             self.desktop.find("w1", role="button", limit=0)
 
     def test_discovery_conflicts_fail_without_transport(self):
