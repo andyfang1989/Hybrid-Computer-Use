@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -199,6 +200,66 @@ class ErrorRecordTests(unittest.TestCase):
                     self.assertEqual(errors, [])
                     self.assertEqual([call["method"] for call in calls], ["hello", "call"])
                     self.assertEqual(calls[-1]["params"]["args"]["actions"][0]["text"], "中文输入")
+
+
+class CloseTests(unittest.TestCase):
+    def start_daemon(self, answer_calls):
+        """A daemon on a socketpair that answers hello, then reads calls."""
+        client, server = socket.socketpair()
+        received = threading.Event()
+
+        def respond():
+            with server, server.makefile("rb") as stream:
+                for line in stream:
+                    request = json.loads(line)
+                    if request["method"] == "hello":
+                        result = {"protocol": hcu.PROTOCOL, "session": "default", "instance_id": "fake"}
+                    else:
+                        received.set()
+                        if not answer_calls:
+                            continue
+                        result = {"ok": True, "op": "observe", "timing_ms": {}}
+                    server.sendall((json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                                "result": result}) + "\n").encode())
+
+        thread = threading.Thread(target=respond, daemon=True)
+        thread.start()
+        transport = hcu.SocketTransport(path="test-only", start=False, timeout=30)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(client.close)
+        return transport, client, received
+
+    def test_close_interrupts_a_blocked_call(self):
+        transport, client, received = self.start_daemon(answer_calls=False)
+        outcome = {}
+
+        def run():
+            try:
+                transport("call", {"tool": "AX", "args": {"mode": "observe", "window": "w1"},
+                                   "format": "records"})
+            except BaseException as error:
+                outcome["error"] = error
+
+        with mock.patch.object(transport, "_open", side_effect=lambda: setattr(transport, "_sock", client)):
+            caller = threading.Thread(target=run)
+            caller.start()
+            self.assertTrue(received.wait(5))
+            started = time.monotonic()
+            transport.close()
+            caller.join(5)
+        self.assertFalse(caller.is_alive(), "close() did not interrupt the call")
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertIsInstance(outcome.get("error"), hcu.TransportClosed)
+        self.assertIsNone(transport._sock)
+        self.assertIsNone(transport.hello)
+
+    def test_close_is_idempotent_and_survives_a_gone_daemon(self):
+        transport, client, _received = self.start_daemon(answer_calls=True)
+        with mock.patch.object(transport, "_open", side_effect=lambda: setattr(transport, "_sock", client)):
+            transport._connect()
+        transport.close()
+        transport.close()
+        self.assertIsNone(transport._sock)
 
 
 @unittest.skipUnless(DAEMON_TEST, "仅由 Go 测试启动隔离 fake daemon")

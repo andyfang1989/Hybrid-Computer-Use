@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python SDK: `SocketTransport.close()` (and `Desktop.close()`) returns at once and
+  interrupts a call in flight, which fails with `TransportClosed`. It no longer
+  waits for a long wait step or the 120 s socket timeout.
 - Windows AX and GUI batches can type after mouse or keyboard actions when
   the receiving process has the provider's native architecture. The provider
   waits for the receiving thread to process earlier input. Missing

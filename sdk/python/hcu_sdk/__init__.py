@@ -261,12 +261,23 @@ class SocketTransport:
         self._sock, self._buffer = sock, b""
 
     def close(self):
-        with self._lock:
-            sock, self._sock = self._sock, None
-            self._buffer = b""
-            self.hello = None
-            if sock is not None:
-                sock.close()
+        """Close the connection, interrupting a call in flight.
+
+        close() does not wait for the transport lock. A call blocked on the
+        daemon (a long wait step, a slow act) holds that lock until its reply
+        arrives or the socket times out, and close() from another thread used
+        to wait just as long. Shutting the socket down wakes the blocked read;
+        the call fails with TransportClosed.
+        """
+        sock, self._sock = self._sock, None
+        self._buffer = b""
+        self.hello = None
+        if sock is not None:
+            try:
+                sock.shutdown(_socket.SHUT_RDWR)
+            except OSError:
+                pass  # the daemon already closed its end
+            sock.close()
 
     def _exchange(self, method, params):
         self._next_id += 1
