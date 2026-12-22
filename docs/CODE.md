@@ -248,6 +248,10 @@ it does not claim that no input occurred.
   dropped connection retries them like any other read.
 - Records are dicts with attribute access. `ok:false` raises `HcuError`; the
   subclass is named after the code (`hcu.StaleRef`).
+- `Desktop` caches AX reads: an `apps`, `observe` or `find` call with the same
+  arguments as an earlier one returns the earlier record. Input sent through the
+  same `Desktop` clears the cache; `clear_cache()` clears it by hand, and
+  `Desktop(cache_reads=False)` turns it off.
 - `observe` and `find` accept a positional `target`, or one named `window_ref`
   or `app`. Do not combine these target forms. `find` accepts the published
   query names, including `name_equals`, `name_contains`, `text_equals`, and
