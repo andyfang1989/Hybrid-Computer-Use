@@ -595,24 +595,56 @@ def _call_params(tool, args, request_id, since):
     return params
 
 
-class Desktop(_Builders):
-    """A synchronous session on the daemon."""
+# AX reads whose record stays valid until input changes the desktop.
+_CACHED_READS = ("apps", "observe", "find")
 
-    def __init__(self, transport=None, retries=2):
+
+def _read_key(tool, args, since):
+    """The cache key of a repeatable AX read, or None for any other call."""
+    if tool != "AX" or args.get("mode") not in _CACHED_READS or since:
+        return None
+    return json.dumps(args, sort_keys=True)
+
+
+class Desktop(_Builders):
+    """A synchronous session on the daemon.
+
+    With cache_reads (the default), an AX read (apps, observe or find) that
+    repeats the arguments of an earlier one returns the earlier record
+    without asking the daemon. Input sent through this Desktop clears the
+    cache. Use cache_reads=False when other processes drive the same desktop.
+    """
+
+    def __init__(self, transport=None, retries=2, cache_reads=True):
         self.transport = transport or SocketTransport()
         self.retries = retries
+        self.cache_reads = cache_reads
+        self._reads = {}
 
     def call(self, tool, args, request_id=None, since=None):
         """Run one public call and return its Record; raise HcuError on ok:false."""
+        key = _read_key(tool, args, since) if self.cache_reads else None
+        if key is not None and key in self._reads:
+            return self._reads[key]
         params = _call_params(tool, args, request_id, since)
         for attempt in range(self.retries + 1):
             try:
-                return _raise_for(Record.wrap(self.transport("call", params)))
+                record = _raise_for(Record.wrap(self.transport("call", params)))
+                break
             except TransportClosed as error:
                 _check_retry(error, tool, args, params)
                 if attempt == self.retries:
                     raise
                 time.sleep(0.2 * (attempt + 1))
+        if tool == "AX" and args.get("mode") == "act":
+            self._reads.clear()
+        elif key is not None:
+            self._reads[key] = record
+        return record
+
+    def clear_cache(self):
+        """Forget cached reads, for example after another process sent input."""
+        self._reads.clear()
 
     def schema(self):
         return Record.wrap(self.transport("schema", {}))

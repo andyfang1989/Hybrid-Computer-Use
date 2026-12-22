@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python SDK: `Desktop` reuses the record of a repeated `apps`, `observe` or
+  `find` call until the next input from the same `Desktop`, saving a tree walk per
+  repeat. `Desktop(cache_reads=False)` keeps the old behaviour.
 - Windows AX and GUI batches can type after mouse or keyboard actions when
   the receiving process has the provider's native architecture. The provider
   waits for the receiving thread to process earlier input. Missing
