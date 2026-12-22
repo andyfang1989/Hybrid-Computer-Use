@@ -250,6 +250,7 @@ class CloseTests(unittest.TestCase):
         self.assertFalse(caller.is_alive(), "close() did not interrupt the call")
         self.assertLess(time.monotonic() - started, 2)
         self.assertIsInstance(outcome.get("error"), hcu.TransportClosed)
+        self.assertTrue(outcome["error"].aborted, "an interrupted call must be marked aborted")
         self.assertIsNone(transport._sock)
         self.assertIsNone(transport.hello)
 
@@ -260,6 +261,145 @@ class CloseTests(unittest.TestCase):
         transport.close()
         transport.close()
         self.assertIsNone(transport._sock)
+
+
+class DesktopCloseRetryTests(unittest.TestCase):
+    """close() must stop an in-flight call for good: the Desktop retry loop
+    must not reconnect and re-run a call that an explicit close() interrupted,
+    while a genuine transient drop must still retry."""
+
+    def reconnecting_transport(self, answer):
+        """A transport whose _open connects to a fresh fake daemon each time.
+
+        answer(request) decides each non-hello reply: a dict is sent back,
+        None blocks the call forever (no reply), and "DROP" closes the
+        connection so the client sees a transient drop. stats counts _open
+        calls (reconnects) and calls received; first_call fires on the first.
+        """
+        stats = {"opens": 0, "calls": 0}
+        first_call = threading.Event()
+        guard = threading.Lock()
+
+        def open_impl():
+            client, server = socket.socketpair()
+            with guard:
+                stats["opens"] += 1
+
+            def respond():
+                with server, server.makefile("rb") as stream:
+                    for line in stream:
+                        request = json.loads(line)
+                        if request["method"] == "hello":
+                            reply = {"protocol": hcu.PROTOCOL, "session": "default",
+                                     "instance_id": "fake"}
+                        else:
+                            with guard:
+                                stats["calls"] += 1
+                            first_call.set()
+                            reply = answer(request)
+                            if reply is None:
+                                continue  # never answer: the caller blocks in recv
+                            if reply == "DROP":
+                                return  # close the connection: a transient drop
+                        server.sendall((json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                                    "result": reply}) + "\n").encode())
+
+            thread = threading.Thread(target=respond, daemon=True)
+            thread.start()
+            transport._sock, transport._buffer = client, b""
+            self.addCleanup(client.close)
+            self.addCleanup(thread.join, 5)
+
+        transport = hcu.SocketTransport(path="test-only", start=False, timeout=30)
+        patcher = mock.patch.object(transport, "_open", side_effect=open_impl)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return transport, stats, first_call
+
+    def _observe(self):
+        return ("AX", {"mode": "observe", "window_ref": "w1"})
+
+    def test_close_does_not_reconnect_and_rerun_the_call(self):
+        """The fix: an intentional close() ends the call and the retry loop
+        does not reopen the connection or re-send the request."""
+        transport, stats, first_call = self.reconnecting_transport(lambda request: None)
+        desktop = hcu.Desktop(transport=transport, retries=2)
+        outcome = {}
+
+        def run():
+            try:
+                desktop.call(*self._observe())
+            except BaseException as error:
+                outcome["error"] = error
+
+        caller = threading.Thread(target=run)
+        caller.start()
+        self.assertTrue(first_call.wait(5), "the daemon never received the call")
+        started = time.monotonic()
+        transport.close()
+        caller.join(5)
+
+        self.assertFalse(caller.is_alive(), "close() did not end the call")
+        self.assertLess(time.monotonic() - started, 2, "close() did not return promptly")
+        self.assertIsInstance(outcome.get("error"), hcu.TransportClosed)
+        self.assertTrue(outcome["error"].aborted)
+        self.assertEqual(stats["opens"], 1, "retry loop reconnected after an intentional close")
+        self.assertEqual(stats["calls"], 1, "retry loop re-ran the call after an intentional close")
+
+    def test_transient_drop_is_not_an_abort_and_still_retries(self):
+        """Regression guard: splitting close() from the internal teardown must
+        not stop a real dropped connection from retrying and recovering."""
+        seen = {"n": 0}
+
+        def answer(request):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                return "DROP"  # first attempt: connection drops
+            return {"ok": True, "op": "observe", "timing_ms": {}}
+
+        transport, stats, _first = self.reconnecting_transport(answer)
+        desktop = hcu.Desktop(transport=transport, retries=2)
+
+        record = desktop.call(*self._observe())
+        self.assertTrue(record.ok)
+        self.assertEqual(stats["opens"], 2, "a transient drop did not reconnect")
+        self.assertFalse(transport._closed)
+
+    def test_a_new_call_after_close_reconnects_and_works(self):
+        """After close() stops a call, the transport is reusable: a fresh call
+        clears the abort, reconnects and succeeds."""
+        state = {"n": 0}
+        blocked = threading.Event()
+
+        def answer(request):
+            state["n"] += 1
+            if state["n"] == 1:
+                blocked.set()
+                return None  # block the first call so close() can interrupt it
+            return {"ok": True, "op": "observe", "timing_ms": {}}
+
+        transport, stats, _first = self.reconnecting_transport(answer)
+        desktop = hcu.Desktop(transport=transport, retries=0)
+        outcome = {}
+
+        def run():
+            try:
+                desktop.call(*self._observe())
+            except BaseException as error:
+                outcome["error"] = error
+
+        caller = threading.Thread(target=run)
+        caller.start()
+        self.assertTrue(blocked.wait(5))
+        transport.close()
+        caller.join(5)
+        self.assertIsInstance(outcome.get("error"), hcu.TransportClosed)
+        self.assertTrue(outcome["error"].aborted)
+
+        record = desktop.call(*self._observe())  # a brand-new call
+        self.assertTrue(record.ok)
+        self.assertFalse(transport._closed, "a new call did not clear the abort")
+        self.assertEqual(stats["opens"], 2, "a new call did not reconnect")
 
 
 @unittest.skipUnless(DAEMON_TEST, "仅由 Go 测试启动隔离 fake daemon")
