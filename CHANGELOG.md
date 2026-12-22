@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python SDK: request ids, the retry of a lost reply and the `input_emitted` of a
+  cancelled call follow one list of input steps. Calls that only look or wait
+  (screenshot, zoom, wait steps) no longer carry a generated `request_id`.
 - Windows AX and GUI batches can type after mouse or keyboard actions when
   the receiving process has the provider's native architecture. The provider
   waits for the receiving thread to process earlier input. Missing

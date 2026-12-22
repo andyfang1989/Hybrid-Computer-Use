@@ -558,23 +558,21 @@ def zoom_point(record, u, v):
     return zoom["region"][0] + u / zoom["scale_x"], zoom["region"][1] + v / zoom["scale_y"]
 
 
-# GUI actions that only look (the observation branch of the GUI schema):
-# they send no input, so they take no request_id and are safe to retry.
-_GUI_LOOK = ("screenshot", "zoom")
-
-
-def _wants_request_id(tool, args):
-    if tool == "GUI":
-        return any(action.get("type") not in _GUI_LOOK for action in args.get("actions", []))
-    return args.get("mode") == "act"
+# Step types that send input to the desktop, in AX act and GUI calls alike.
+# Every other step only looks or waits (screenshot, zoom, wait). The
+# request_id of a call, whether a lost reply may be retried, and the
+# input_emitted of a cancelled call all follow this one list, so they
+# cannot disagree.
+_INPUT_STEPS = frozenset((
+    "click", "double_click", "drag", "keypress", "scroll", "select", "set_value", "type",
+))
 
 
 def _may_emit_input(tool, args):
-    if tool == "GUI":
-        return any(action.get("type") not in _GUI_LOOK + ("wait",)
-                   for action in args.get("actions", []))
-    return args.get("mode") == "act" and any(
-        action.get("type") != "wait" for action in args.get("actions", []))
+    """Whether a call can send input: an AX act or a GUI call with an input step."""
+    if tool == "AX" and args.get("mode") != "act":
+        return False
+    return any(action.get("type") in _INPUT_STEPS for action in args.get("actions", []))
 
 
 def _check_retry(error, tool, args, params):
@@ -586,7 +584,7 @@ def _check_retry(error, tool, args, params):
 
 def _call_params(tool, args, request_id, since):
     params = {"tool": tool, "args": args, "format": "records"}
-    if request_id is None and _wants_request_id(tool, args):
+    if request_id is None and _may_emit_input(tool, args):
         request_id = uuid.uuid4().hex
     if request_id:
         params["request_id"] = request_id
